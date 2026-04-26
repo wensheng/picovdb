@@ -74,6 +74,14 @@ def _to_c_f32(a: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(a, dtype=Float)
 
 
+def _is_hashable(value: Any) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
 def _load_vectors_file(path: str, count: int, dim: int, use_memmap: bool) -> np.ndarray:
     """Load and validate a persisted .npy vector matrix."""
     if use_memmap:
@@ -131,6 +139,7 @@ class PicoVectorDB:
         no_faiss: bool = False,
         query_backend: Literal["auto", "numpy", "faiss"] = "faiss",
         faiss_rebuild_policy: Literal["lazy", "manual", "eager"] = "lazy",
+        indexed_fields: Optional[list[str]] = None,
         faiss_threads: Optional[int] = None,
         # FAISS HNSW tunables
         hnsw_m: Optional[int] = None,
@@ -168,6 +177,10 @@ class PicoVectorDB:
         self._free: list[int] = []
         self._id2idx: dict[str, int] = {}
         self._additional: dict[str, Any] = {}
+        self._indexed_fields = tuple(indexed_fields or [])
+        self._meta_indexes: dict[str, dict[Any, set[int]]] = {
+            field: {} for field in self._indexed_fields
+        }
         # Active (non-deleted) row indices for fast filtering
         self._active_indices: np.ndarray = np.empty(0, dtype=np.int64)
 
@@ -285,6 +298,7 @@ class PicoVectorDB:
                 )
             else:
                 self._active_indices = np.empty(0, dtype=np.int64)
+            self._rebuild_meta_indexes()
             if self._faiss is not None:
                 faiss_path = vecs_file + ".faiss"
                 if os.path.exists(faiss_path):
@@ -455,8 +469,10 @@ class PicoVectorDB:
                 meta[K_ID] = item_id
                 if item_id in self._id2idx:
                     idx = self._id2idx[item_id]
+                    self._remove_doc_from_meta_indexes(idx, self._docs[idx])
                     self._vectors[idx] = vec
                     self._docs[idx] = meta
+                    self._add_doc_to_meta_indexes(idx, meta)
                     report["update"].append(item_id)
                 else:
                     if self._free:
@@ -464,6 +480,7 @@ class PicoVectorDB:
                         self._vectors[idx] = vec
                         self._ids[idx] = item_id
                         self._docs[idx] = meta
+                        self._add_doc_to_meta_indexes(idx, meta)
                         new_active.append(idx)
                     else:
                         if self._capacity is not None:
@@ -472,6 +489,7 @@ class PicoVectorDB:
                         new_ids.append(item_id)
                         new_docs.append(meta)
                         idx = len(self._ids) + len(new_ids) - 1
+                        self._add_doc_to_meta_indexes(idx, meta)
                         new_active.append(idx)
                     self._id2idx[item_id] = idx
                     report["insert"].append(item_id)
@@ -547,6 +565,7 @@ class PicoVectorDB:
             for _id in ids:
                 idx = self._id2idx.pop(_id, None)
                 if idx is not None:
+                    self._remove_doc_from_meta_indexes(idx, self._docs[idx])
                     self._docs[idx] = None
                     self._vectors[idx].fill(0)
                     self._free.append(idx)
@@ -645,6 +664,13 @@ class PicoVectorDB:
                     # Return subset of idx_arr satisfying simple dict where; if unsupported, return sentinel -1
                     # Supported: {key: value} (equality), {key: {"$in": [..]}}
                     nonlocal where
+                    indexed = self._candidate_indices_from_meta_index(where)
+                    if indexed is not None:
+                        if idx_arr.size == active_idx_view.size:
+                            return indexed
+                        return np.intersect1d(
+                            idx_arr, indexed, assume_unique=False
+                        ).astype(np.int64, copy=False)
                     if isinstance(where, dict) and len(where) == 1:
                         (k, v), = where.items()  # type: ignore[misc]
                         if isinstance(v, dict) and set(v.keys()) == {"$in"}:
@@ -899,6 +925,7 @@ class PicoVectorDB:
             self._id2idx = {id: i for i, id in enumerate(self._ids)}
             self._active_indices = np.arange(len(self._ids), dtype=np.int64)
             self._free = []
+            self._rebuild_meta_indexes()
 
             # Rebuild FAISS index if it exists
             if self._faiss is not None:
@@ -978,6 +1005,67 @@ class PicoVectorDB:
         if self._faiss_rebuild_policy == "eager" and self._faiss is not None:
             self._rebuild_faiss()
             self._dirty = False
+
+    def _add_doc_to_meta_indexes(
+        self, idx: int, doc: Optional[dict[str, Any]]
+    ) -> None:
+        if not self._meta_indexes or doc is None:
+            return
+        for field in self._indexed_fields:
+            if field not in doc:
+                continue
+            value = doc[field]
+            if not _is_hashable(value):
+                continue
+            self._meta_indexes[field].setdefault(value, set()).add(idx)
+
+    def _remove_doc_from_meta_indexes(
+        self, idx: int, doc: Optional[dict[str, Any]]
+    ) -> None:
+        if not self._meta_indexes or doc is None:
+            return
+        for field in self._indexed_fields:
+            if field not in doc:
+                continue
+            value = doc[field]
+            if not _is_hashable(value):
+                continue
+            bucket = self._meta_indexes[field].get(value)
+            if bucket is None:
+                continue
+            bucket.discard(idx)
+            if not bucket:
+                del self._meta_indexes[field][value]
+
+    def _rebuild_meta_indexes(self) -> None:
+        self._meta_indexes = {field: {} for field in self._indexed_fields}
+        for idx in self._active_indices.tolist():
+            if 0 <= idx < len(self._docs):
+                self._add_doc_to_meta_indexes(idx, self._docs[idx])
+
+    def _candidate_indices_from_meta_index(
+        self, where: Any
+    ) -> Optional[np.ndarray]:
+        if not isinstance(where, dict) or len(where) != 1:
+            return None
+        (field, value), = where.items()
+        if field not in self._meta_indexes:
+            return None
+        index = self._meta_indexes[field]
+        matches: set[int] = set()
+        if isinstance(value, dict):
+            if set(value.keys()) != {"$in"}:
+                return None
+            for v in value["$in"]:
+                if _is_hashable(v):
+                    matches.update(index.get(v, ()))
+        elif _is_hashable(value):
+            matches.update(index.get(value, ()))
+        else:
+            return None
+        if not matches:
+            return np.empty(0, dtype=np.int64)
+        return np.asarray(sorted(matches), dtype=np.int64)
 
     def _choose_query_backend(
         self,
