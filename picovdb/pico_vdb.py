@@ -207,6 +207,7 @@ class PicoVectorDB:
         # Debug/testing hooks
         self._last_topk_strategy: Optional[str] = None
         self._last_k_eff: Optional[int] = None
+        self._last_expansion_rounds: Optional[int] = None
         self._last_query_backend: Optional[str] = None
 
         # faiss index ---------------------------------------------------------
@@ -760,14 +761,11 @@ class PicoVectorDB:
             else:
                 vectors_cand = vectors_ref[candidate_ref]
                 scores_act = vecs @ vectors_cand.T  # (num_q, |candidates|)
-            # If filters are present, fetch extra candidates to mitigate underfill after filtering
-            base = (
-                top_k + self._adaptive_buffer
-                if (ids is not None or where is not None)
-                else top_k
-            )
-            k_eff = min(base, scores_act.shape[1])
+            # Filters and ID restrictions are applied before scoring, so the
+            # candidate set is already exact and does not need a fixed buffer.
+            k_eff = min(top_k, scores_act.shape[1])
             self._last_k_eff = int(k_eff)
+            self._last_expansion_rounds = 0
             # Heuristic: prefer full argsort when k_eff is a large fraction of candidates
             frac = k_eff / scores_act.shape[1] if scores_act.shape[1] > 0 else 0.0
             if frac > self._argsort_threshold:

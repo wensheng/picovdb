@@ -52,10 +52,10 @@ def test_strategy_selection_knob(tmp_path):
     assert db._last_topk_strategy == "argpartition"
 
 
-def test_adaptive_buffer_affects_k_eff(tmp_path):
+def test_prefiltered_query_uses_exact_topk_window(tmp_path):
     db = make_db(tmp_path, n=50)
     q = np.random.rand(4).astype(np.float32)
     db._adaptive_buffer = 7
-    _ = db.query(q, top_k=5, where=lambda d: True)  # ensure buffer applied
-    assert db._last_k_eff == 12  # 5 + 7
-
+    _ = db.query(q, top_k=5, where=lambda d: True)
+    assert db._last_k_eff == 5
+    assert db._last_expansion_rounds == 0
