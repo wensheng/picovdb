@@ -28,6 +28,7 @@ HNSW_M = 32  # number of connections each vertex will have
 HNSW_EFC = 40  # depth of layers explored during index construction
 HNSW_EFS = 32  # depth of layers explored during search
 ADAPTIVE_BUFFER = 32  # extra candidates to fetch under filters
+AUTO_FAISS_MIN_CANDIDATES = 4096
 K_ID = "_id_"
 K_VECTOR = "_vector_"
 K_METRICS = "_metrics_"
@@ -128,6 +129,8 @@ class PicoVectorDB:
         use_memmap: bool = False,
         capacity: Optional[int] = None,
         no_faiss: bool = False,
+        query_backend: Literal["auto", "numpy", "faiss"] = "faiss",
+        faiss_rebuild_policy: Literal["lazy", "manual", "eager"] = "lazy",
         faiss_threads: Optional[int] = None,
         # FAISS HNSW tunables
         hnsw_m: Optional[int] = None,
@@ -149,6 +152,14 @@ class PicoVectorDB:
         self._path = storage_file
         self._use_memmap = use_memmap
         self._capacity = capacity
+        if query_backend not in {"auto", "numpy", "faiss"}:
+            raise ValueError("query_backend must be one of: auto, numpy, faiss")
+        if faiss_rebuild_policy not in {"lazy", "manual", "eager"}:
+            raise ValueError(
+                "faiss_rebuild_policy must be one of: lazy, manual, eager"
+            )
+        self._query_backend = query_backend
+        self._faiss_rebuild_policy = faiss_rebuild_policy
 
         # in‑memory parallel lists ------------------------------------------------
         self._vectors: np.ndarray  # (N, dim) float32 & L2‑normalised
@@ -183,6 +194,7 @@ class PicoVectorDB:
         # Debug/testing hooks
         self._last_topk_strategy: Optional[str] = None
         self._last_k_eff: Optional[int] = None
+        self._last_query_backend: Optional[str] = None
 
         # faiss index ---------------------------------------------------------
         # self._faiss = faiss.IndexFlatIP(self.dim) if _HAS_FAISS else None
@@ -510,7 +522,7 @@ class PicoVectorDB:
                     if idx is not None:
                         self._faiss_pending_add.add(int(idx))
                 # Mark dirty so a lazy rebuild (incremental or full) occurs on next FAISS use
-                self._dirty = True
+                self._mark_faiss_dirty()
             return report
 
     def store_additional_data(self, **kwargs) -> None:
@@ -549,7 +561,7 @@ class PicoVectorDB:
                 # Track removed indices for incremental FAISS update
                 for idx in removed_idxs:
                     self._faiss_pending_remove.add(int(idx))
-                self._dirty = True
+                self._mark_faiss_dirty()
             return removed
 
     @_timed("query")
@@ -563,6 +575,7 @@ class PicoVectorDB:
         # Back-compat: `ef_search`; new alias `hnsw_ef_search`
         ef_search: Optional[int] = None,
         hnsw_ef_search: Optional[int] = None,
+        query_backend: Optional[Literal["auto", "numpy", "faiss"]] = None,
     ) -> Union[list[list[dict[str, Any]]], list[dict[str, Any]]]:
         """Query the database.
 
@@ -611,7 +624,7 @@ class PicoVectorDB:
             if not self._id2idx:
                 return [[] for _ in range(num_q)]
             use_faiss = self._faiss is not None
-            needs_rebuild = use_faiss and self._dirty
+            dirty_at_snapshot = self._dirty
             # Views under lock (no copies yet)
             vectors_view = self._vectors
             active_idx_view = self._active_indices
@@ -673,17 +686,35 @@ class PicoVectorDB:
             if candidate_idx is None:
                 candidate_idx = active_idx_view
 
-        if use_faiss and needs_rebuild:
-            # Upgrade to write lock to rebuild FAISS lazily
+        backend = query_backend if query_backend is not None else self._query_backend
+        if backend not in {"auto", "numpy", "faiss"}:
+            raise ValueError("query_backend must be one of: auto, numpy, faiss")
+
+        faiss_covers_candidates = use_faiss and candidate_idx.size == active_idx_view.size
+        faiss_ok = self._choose_query_backend(
+            backend=backend,
+            use_faiss=use_faiss,
+            faiss_dirty=dirty_at_snapshot,
+            faiss_covers_candidates=faiss_covers_candidates,
+            candidate_count=int(candidate_idx.size),
+            batch_size=num_q,
+            top_k=top_k,
+        ) == "faiss"
+
+        if faiss_ok and dirty_at_snapshot:
+            if self._faiss_rebuild_policy == "manual":
+                raise RuntimeError(
+                    "FAISS index is dirty; call rebuild_index() or query with "
+                    "query_backend='numpy' or query_backend='auto'"
+                )
+            # Upgrade to write lock to rebuild FAISS lazily.
             with self._rwlock.write_lock():
                 if self._faiss is not None and self._dirty:
                     self._rebuild_faiss()
                     self._dirty = False
 
-        # If FAISS is available but we have a restricted candidate set, prefer NumPy path
-        faiss_ok = use_faiss and candidate_idx.size == active_idx_view.size
-
         if not faiss_ok:
+            self._last_query_backend = "numpy"
             # Heavy math outside locks (NumPy path)
             if candidate_idx.size == 0:
                 return [[] for _ in range(num_q)]
@@ -730,6 +761,7 @@ class PicoVectorDB:
             idxs_batch = candidate_ref[idxs_batch_local]
 
         if faiss_ok:
+            self._last_query_backend = "faiss"
             # Perform FAISS search and build results under read lock
             with self._rwlock.read_lock():
                 try:
@@ -799,6 +831,7 @@ class PicoVectorDB:
         ids: Optional[list[str]] = None,
         ef_search: Optional[int] = None,
         hnsw_ef_search: Optional[int] = None,
+        query_backend: Optional[Literal["auto", "numpy", "faiss"]] = None,
     ) -> list[dict[str, Any]]:
         """Convenience method for single-vector queries."""
         return self.query(  # type: ignore[return-value]
@@ -809,6 +842,7 @@ class PicoVectorDB:
             ids=ids,
             ef_search=ef_search,
             hnsw_ef_search=hnsw_ef_search,
+            query_backend=query_backend,
         )
 
     def stats(self) -> dict[str, Any]:
@@ -840,6 +874,9 @@ class PicoVectorDB:
                 "total": total,
                 "dim": self.dim,
                 "faiss": self._faiss is not None,
+                "faiss_dirty": self._dirty,
+                "faiss_rebuild_policy": self._faiss_rebuild_policy,
+                "query_backend": self._query_backend,
                 "memmap": self._use_memmap,
                 "file_sizes": file_sizes,
             }
@@ -935,6 +972,37 @@ class PicoVectorDB:
         self._faiss_pending_add.clear()
         self._faiss_pending_remove.clear()
         self._last_faiss_rebuild_mode = "full"
+
+    def _mark_faiss_dirty(self) -> None:
+        self._dirty = True
+        if self._faiss_rebuild_policy == "eager" and self._faiss is not None:
+            self._rebuild_faiss()
+            self._dirty = False
+
+    def _choose_query_backend(
+        self,
+        *,
+        backend: Literal["auto", "numpy", "faiss"],
+        use_faiss: bool,
+        faiss_dirty: bool,
+        faiss_covers_candidates: bool,
+        candidate_count: int,
+        batch_size: int,
+        top_k: int,
+    ) -> Literal["numpy", "faiss"]:
+        if backend == "numpy" or not use_faiss:
+            return "numpy"
+        if backend == "faiss":
+            return "faiss" if faiss_covers_candidates else "numpy"
+        if faiss_dirty:
+            return "numpy"
+        if not faiss_covers_candidates:
+            return "numpy"
+        if candidate_count < AUTO_FAISS_MIN_CANDIDATES:
+            return "numpy"
+        if batch_size > 1 and candidate_count >= max(top_k, 1) * 64:
+            return "faiss"
+        return "faiss"
 
     def __len__(self) -> int:
         with self._rwlock.read_lock():
