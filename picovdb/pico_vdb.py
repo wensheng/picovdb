@@ -5,6 +5,7 @@ PicoVectorDB: A simple and fast vector database
 import os
 import json
 import hashlib
+import heapq
 import logging
 import warnings
 import time
@@ -292,6 +293,7 @@ class PicoVectorDB:
                 else:
                     if _id is not None:
                         self._id2idx[_id] = i
+            heapq.heapify(self._free)
             # build active indices (non-deleted positions)
             if self._id2idx:
                 self._active_indices = np.fromiter(
@@ -477,7 +479,7 @@ class PicoVectorDB:
                     report["update"].append(item_id)
                 else:
                     if self._free:
-                        idx = self._free.pop()
+                        idx = heapq.heappop(self._free)
                         self._vectors[idx] = vec
                         self._ids[idx] = item_id
                         self._docs[idx] = meta
@@ -512,11 +514,16 @@ class PicoVectorDB:
             # update active indices
             if new_active:
                 if self._active_indices.size:
-                    self._active_indices = np.append(
-                        self._active_indices, np.asarray(new_active, dtype=np.int64)
+                    self._active_indices = np.sort(
+                        np.append(
+                            self._active_indices,
+                            np.asarray(new_active, dtype=np.int64),
+                        )
                     )
                 else:
-                    self._active_indices = np.asarray(new_active, dtype=np.int64)
+                    self._active_indices = np.sort(
+                        np.asarray(new_active, dtype=np.int64)
+                    )
             if self._faiss is not None:
                 # Track incremental changes: updates and inserts
                 for item in items:
@@ -569,7 +576,7 @@ class PicoVectorDB:
                     self._remove_doc_from_meta_indexes(idx, self._docs[idx])
                     self._docs[idx] = None
                     self._vectors[idx].fill(0)
-                    self._free.append(idx)
+                    heapq.heappush(self._free, idx)
                     removed_idxs.append(idx)
                     removed.append(_id)
             # update active indices by removing deleted rows
