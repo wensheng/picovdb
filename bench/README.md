@@ -17,7 +17,14 @@
    * use Huggingface embedding with sentence-transformer
    * Store and query text from 'A Christmas Carol'
 4. numpy_query_profiler.py
-   * `python bench/numpy_query_profiler.py --db_sizes "10000,100000,250000"` 
-   * profile query speed with different db size 
-   * example:
-     - `python numpy_query_profiler.py --db_sizes 10000,30000 --num_queries 5 --dim 256 --batch_sizes 1,8,32 --top_k 10 --csv out_summary.csv --json out_summary.json`
+   * `python bench/numpy_query_profiler.py --db_sizes "10000,100000,250000"`
+   * profile query speed across query shapes, filters, backend choices, and batch sizes
+   * query scenarios include exact baseline, dict equality filters, dict `$in` filters, callable filters at roughly 50%, 10%, and 1% selectivity, ID-restricted queries, `better_than`, and batch queries
+   * backend modes include NumPy and, when `faiss-cpu` is installed, FAISS clean/auto/dirty index scenarios
+   * optional flags:
+     - `--memmap` includes a saved and reloaded memmap-backed store
+     - `--delete_heavy` deletes 20% of rows before measuring queries
+     - `--csv out_summary.csv --json out_summary.json` exports detailed rows with selected backend, candidate count, result count, latency percentiles, and debug fields such as final `k_eff`
+   * examples:
+     - `python bench/numpy_query_profiler.py --db_sizes 10000,30000 --num_queries 5 --dim 256 --batch_sizes 1,8,32 --top_k 10 --csv out_summary.csv --json out_summary.json`
+     - `python bench/numpy_query_profiler.py --db_sizes 50000 --dim 384 --num_queries 20 --memmap --delete_heavy`
