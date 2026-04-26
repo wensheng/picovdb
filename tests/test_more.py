@@ -1,3 +1,4 @@
+import json
 import os
 import logging
 import unittest.mock
@@ -232,6 +233,35 @@ def test_memmap_append_warning(tmp_path, caplog):
         caplog.clear()
         db2.upsert([{K_ID: "a", K_VECTOR: [5.0, 6.0]}])
         assert "Appending to a memmapped file" not in caplog.text
+
+
+def test_memmap_load_uses_npy_header(tmp_path):
+    """Reloaded memmap data should read .npy contents, not header bytes."""
+    db_path = str(tmp_path / "header_db")
+    db = PicoVectorDB(embedding_dim=2, storage_file=db_path, use_memmap=True)
+    db.upsert([{K_ID: "a", K_VECTOR: [3.0, 4.0]}])
+    db.save()
+
+    mmap_arr = np.load(f"{db_path}.vecs.npy", mmap_mode="r+")
+    assert isinstance(mmap_arr, np.memmap)
+    np.testing.assert_allclose(mmap_arr[0], np.array([0.6, 0.8], dtype=np.float32))
+
+    db2 = PicoVectorDB(embedding_dim=2, storage_file=db_path, use_memmap=True)
+    assert isinstance(db2._vectors, np.memmap)
+    rec = db2.get("a", include_vector=True)
+    assert rec is not None
+    np.testing.assert_allclose(rec[K_VECTOR], np.array([0.6, 0.8], dtype=np.float32))
+
+
+def test_memmap_load_validates_vector_shape(tmp_path):
+    db_path = str(tmp_path / "bad_shape")
+    with open(f"{db_path}.ids.json", "w", encoding="utf-8") as f:
+        json.dump(["a"], f)
+    np.save(f"{db_path}.vecs.npy", np.ones((1, 3), dtype=np.float32))
+
+    with pytest.raises(ValueError, match="vector file shape mismatch"):
+        PicoVectorDB(embedding_dim=2, storage_file=db_path, use_memmap=True)
+
 
 def test_flush_with_memmap(tmp_path):
     """Verify that flush() persists changes for memmapped DBs."""

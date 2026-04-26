@@ -73,6 +73,24 @@ def _to_c_f32(a: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(a, dtype=Float)
 
 
+def _load_vectors_file(path: str, count: int, dim: int, use_memmap: bool) -> np.ndarray:
+    """Load and validate a persisted .npy vector matrix."""
+    if use_memmap:
+        arr = np.load(path, mmap_mode="r+")
+        if arr.dtype != np.dtype(Float):
+            raise ValueError(
+                f"vector file dtype mismatch: expected {np.dtype(Float)}, got {arr.dtype}"
+            )
+    else:
+        arr = _to_c_f32(np.load(path))
+    expected_shape = (count, dim)
+    if arr.shape != expected_shape:
+        raise ValueError(
+            f"vector file shape mismatch: expected {expected_shape}, got {arr.shape}"
+        )
+    return arr
+
+
 # -----------------------------------------------------------------------------
 # Main class
 # -----------------------------------------------------------------------------
@@ -230,10 +248,8 @@ class PicoVectorDB:
             with open(ids_file, "r", encoding="utf‑8") as f:
                 self._ids = json.load(f)
             count = len(self._ids)
-            self._vectors = (
-                np.memmap(vecs_file, dtype=Float, mode="r+", shape=(count, self.dim))
-                if self._use_memmap
-                else _to_c_f32(np.load(vecs_file))
+            self._vectors = _load_vectors_file(
+                vecs_file, count, self.dim, self._use_memmap
             )
             # metadata (optional) ----------------------------------------------
             if os.path.exists(meta_file):
@@ -285,10 +301,10 @@ class PicoVectorDB:
         else:
             if self._use_memmap and self._capacity is not None:
                 # Pre-allocate memmap file
-                self._vectors = np.memmap(
+                self._vectors = np.lib.format.open_memmap(
                     vecs_file,
-                    dtype=Float,
                     mode="w+",
+                    dtype=Float,
                     shape=(self._capacity, self.dim),
                 )
                 self._ids = [None] * self._capacity
@@ -1061,4 +1077,3 @@ class _RWLock:
         with self._cond:
             self._writer = False
             self._cond.notify_all()
-
