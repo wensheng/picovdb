@@ -5,3 +5,5 @@ from .pico_vdb import (
     K_VECTOR as K_VECTOR,
     _HAS_FAISS as _HAS_FAISS,
 )
+
+__all__ = ["PicoVectorDB", "K_METRICS", "K_ID", "K_VECTOR"]

@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      testpypi:
+        description: Publish this build to TestPyPI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  # The optional FAISS build, against the version faiss-next has bindings for.
+  faiss:
+    runs-on: ubuntu-latest
+    env:
+      FAISS_DIR: ${{ github.workspace }}/faiss-install
+      LD_LIBRARY_PATH: ${{ github.workspace }}/faiss-install/lib
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+      - uses: actions/cache@v6
+        id: faiss
+        with:
+          path: faiss-install
+          key: faiss-1.14.3-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.faiss.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 -b v1.14.3 https://github.com/facebookresearch/faiss /tmp/faiss
+          cmake -S /tmp/faiss -B /tmp/faiss/build -DCMAKE_BUILD_TYPE=Release \
+            -DFAISS_ENABLE_C_API=ON -DBUILD_SHARED_LIBS=ON -DFAISS_ENABLE_GPU=OFF \
+            -DFAISS_ENABLE_PYTHON=OFF -DFAISS_ENABLE_EXTRAS=OFF -DBUILD_TESTING=OFF \
+            -DCMAKE_INSTALL_PREFIX="$FAISS_DIR" -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build /tmp/faiss/build -j "$(nproc)"
+          cmake --install /tmp/faiss/build
+      - run: cargo test --locked -p picovdb-core --features faiss
+      - run: pip install pytest . --config-settings=build-args="--features faiss"
+      - run: python -c "import picovdb; assert picovdb._HAS_FAISS"
+      - run: pytest
+
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64 }
+          - { runner: macos-latest, target: aarch64 }
+          - { runner: macos-15-intel, target: x86_64 }
+          - { runner: windows-latest, target: x64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --locked --out dist
+      # One abi3 wheel serves every version, so test the oldest and the newest.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - run: python -m pip install pytest dist/*.whl && python -m pytest
+        shell: bash
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install pytest dist/*.whl && python -m pytest
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ runner.os }}-${{ matrix.target }}
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pytest dist/*.tar.gz && pytest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist
+
+  # Both publish jobs use trusted publishing: add this repository, workflow
+  # `ci.yml` and the environment name as a publisher in the PyPI project.
+  testpypi:
+    if: github.event_name == 'workflow_dispatch' && inputs.testpypi
+    needs: [rust, faiss, wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rust, faiss, wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1

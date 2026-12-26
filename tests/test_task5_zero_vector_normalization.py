@@ -1,17 +1,16 @@
 import numpy as np
 import pytest
 
-from picovdb.pico_vdb import PicoVectorDB, _normalize, K_VECTOR, K_ID, K_METRICS
+from picovdb.pico_vdb import PicoVectorDB, K_VECTOR, K_ID, K_METRICS
 
 
-def test_normalize_zero_is_unit_and_idempotent():
-    z = np.zeros(5, dtype=np.float32)
-    n1 = _normalize(z)
-    assert n1.dtype == np.float32
-    assert pytest.approx(np.linalg.norm(n1), rel=1e-6, abs=1e-6) == 1.0
-    # idempotent
-    n2 = _normalize(n1)
-    assert np.allclose(n1, n2)
+def test_zero_vector_is_stored_as_first_axis(tmp_path):
+    db = PicoVectorDB(embedding_dim=5, storage_file=str(tmp_path / "n"), no_faiss=True)
+    # with and without an ID, which normalize through different code
+    db.upsert([{K_VECTOR: np.zeros(5), K_ID: "z"}, {K_VECTOR: np.zeros(5)}])
+    for rec in db.get_all(include_vector=True):
+        assert rec[K_VECTOR].dtype == np.float32
+        assert rec[K_VECTOR].tolist() == [1, 0, 0, 0, 0]
 
 
 def test_upsert_zero_vector_becomes_unit(tmp_path):

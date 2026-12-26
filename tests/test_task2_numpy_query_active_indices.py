@@ -21,7 +21,7 @@ def test_query_uses_only_active_rows(tmp_path):
     db.delete(to_delete)
 
     # Active set should be the remaining 10 ids
-    active_ids = set(db._id2idx.keys())
+    active_ids = {r[K_ID] for r in db.get_all()}
     assert len(active_ids) == 10
 
     # Query with a fresh random vector; request top_k larger than actives

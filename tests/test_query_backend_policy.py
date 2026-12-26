@@ -25,8 +25,8 @@ def test_explicit_numpy_backend_skips_faiss(tmp_path):
     res = db.query(np.ones(4, dtype=np.float32), top_k=3)
 
     assert len(res) == 3
-    assert db._last_query_backend == "numpy"
-    assert db._dirty is True
+    assert db._engine.state()["last_query_backend"] == "numpy"
+    assert db.stats()["faiss_dirty"] is True
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")
@@ -41,7 +41,7 @@ def test_auto_backend_uses_numpy_for_small_candidate_sets(tmp_path):
 
     db.query(np.ones(4, dtype=np.float32), top_k=3)
 
-    assert db._last_query_backend == "numpy"
+    assert db._engine.state()["last_query_backend"] == "numpy"
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")
@@ -57,7 +57,7 @@ def test_auto_backend_uses_faiss_for_large_clean_candidate_sets(tmp_path, monkey
 
     db.query(np.ones(4, dtype=np.float32), top_k=3)
 
-    assert db._last_query_backend == "faiss"
+    assert db._engine.state()["last_query_backend"] == "faiss"
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")
@@ -73,8 +73,8 @@ def test_manual_faiss_policy_auto_query_avoids_rebuild(tmp_path):
     res = db.query(np.ones(4, dtype=np.float32), top_k=3)
 
     assert len(res) == 3
-    assert db._last_query_backend == "numpy"
-    assert db._dirty is True
+    assert db._engine.state()["last_query_backend"] == "numpy"
+    assert db.stats()["faiss_dirty"] is True
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")
@@ -92,7 +92,7 @@ def test_manual_faiss_policy_forced_faiss_requires_rebuild(tmp_path):
     db.rebuild_index()
     res = db.query(np.ones(4, dtype=np.float32), top_k=3, query_backend="faiss")
     assert len(res) == 3
-    assert db._last_query_backend == "faiss"
+    assert db._engine.state()["last_query_backend"] == "faiss"
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")
@@ -105,9 +105,8 @@ def test_eager_faiss_policy_rebuilds_on_mutation(tmp_path):
 
     db.upsert(make_items(8, 4))
 
-    assert db._dirty is False
-    assert db._faiss is not None
-    assert db._faiss.ntotal == db.count()
+    assert db.stats()["faiss_dirty"] is False
+    assert db._engine.state()["faiss_ntotal"] == db.count()
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")

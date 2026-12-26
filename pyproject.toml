@@ -1,24 +1,33 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2.0"]
+build-backend = "maturin"
+
 [project]
 name = "picovdb"
-version = "0.2.2"
+dynamic = ["version"]
+description = "A tiny and fast local vector database for Python, written in Rust."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Wensheng Wang", email = "wenshengwang@gmail.com" }]
+keywords = ["vector", "database", "embeddings", "similarity-search"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+dependencies = ["numpy"]
 
 [project.urls]
-#Homepage = "https://example.com"
-#Documentation = "https://readthedocs.org"
-Repository = "https://github.com/wensheng/picovdb.git"
-#Issues = "https://github.com/wensheng/picovdb/issues"
-#Changelog = "https://github.com/wensheng/picovdb/blob/master/CHANGELOG.md"
+Repository = "https://github.com/wensheng/picovdb"
 
-[tool.poetry]
-authors = ["Wensheng Wang <wenshengwang@gmail.com>"]
-description = "A tiny and fast local vector database in Python."
-readme = "README.md"
+[tool.maturin]
+manifest-path = "crates/picovdb-py/Cargo.toml"
+module-name = "picovdb._native"
+python-source = "python"
+strip = true
 
-[tool.poetry.dependencies]
-python = "^3.10"
-numpy = "*"
-
-
-[build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+[tool.pytest.ini_options]
+testpaths = ["tests"]

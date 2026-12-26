@@ -1,6 +1,5 @@
 import logging
 import numpy as np
-import pytest
 from picovdb.pico_vdb import PicoVectorDB, K_VECTOR, K_ID
 
 
@@ -26,7 +25,7 @@ def test_timing_logs(tmp_path, caplog):
     caplog.clear()
 
     # Test rebuild_faiss timing (if faiss is available)
-    if db._faiss:
+    if db.stats()["faiss"]:
         db.rebuild_index()
         assert "rebuild_faiss took" in caplog.text
         caplog.clear()
@@ -35,6 +34,6 @@ def test_timing_logs(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="picovdb")
     db.save()
     db.query(np.array([1.0, 2.0]))
-    if db._faiss:
+    if db.stats()["faiss"]:
         db.rebuild_index()
     assert "took" not in caplog.text

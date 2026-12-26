@@ -3,33 +3,30 @@ import numpy as np
 from picovdb.pico_vdb import PicoVectorDB, K_VECTOR, K_ID
 
 
-def is_c_f32(arr):
-    return arr.dtype == np.float32 and arr.flags["C_CONTIGUOUS"]
-
-
-def test_vectors_are_c_contiguous_float32_after_ops_and_reload(tmp_path):
+def test_any_vector_layout_is_stored_as_float32(tmp_path):
     dim = 10
     base = str(tmp_path / "c32")
     db = PicoVectorDB(embedding_dim=dim, storage_file=base, no_faiss=True)
 
-    # Non-contiguous input vector (slice)
-    x = np.arange(2 * dim, dtype=np.float32)[1::2]  # still contiguous, but fine
+    x = np.arange(2 * dim, dtype=np.float32)[1::2]  # non-contiguous slice
+    assert not x.flags["C_CONTIGUOUS"]
     db.upsert([{K_VECTOR: x, K_ID: "a"}])
     db.upsert([{K_VECTOR: np.arange(dim, dtype=np.float64), K_ID: "b"}])  # wrong dtype
 
-    assert is_c_f32(db._vectors)
-
-    # delete one, ensure contiguity retained
-    db.delete(["a"])  # in-place modifications should not change contiguity
-    assert is_c_f32(db._vectors)
-
-    # save and reload (numpy load path)
     db.save()
     db2 = PicoVectorDB(embedding_dim=dim, storage_file=base, no_faiss=True)
-    assert is_c_f32(db2._vectors)
+    on_disk = np.load(f"{base}.vecs.npy")
+    assert on_disk.dtype == np.float32 and on_disk.flags["C_CONTIGUOUS"]
+    for i, (key, raw) in enumerate([("a", x), ("b", np.arange(dim))]):
+        want = raw / np.linalg.norm(raw)
+        for store in (db, db2):
+            got = store.get(key, include_vector=True)[K_VECTOR]
+            assert got.dtype == np.float32
+            np.testing.assert_allclose(got, want, rtol=1e-6)
+        np.testing.assert_allclose(on_disk[i], want, rtol=1e-6)
 
 
-def test_memmap_load_is_c_f32(tmp_path):
+def test_memmap_reload_returns_same_vectors(tmp_path):
     dim = 6
     base = str(tmp_path / "mm")
     db = PicoVectorDB(
@@ -45,9 +42,10 @@ def test_memmap_load_is_c_f32(tmp_path):
     db2 = PicoVectorDB(
         embedding_dim=dim, storage_file=base, use_memmap=True, no_faiss=True
     )
-    arr = db2._vectors
-    # memmap should also be C-contiguous float32
-    assert arr.dtype == np.float32 and arr.flags["C_CONTIGUOUS"]
+    assert db2._engine.state()["mapped"]
+    for a, b in zip(db.get_all(include_vector=True), db2.get_all(include_vector=True)):
+        assert a[K_ID] == b[K_ID]
+        np.testing.assert_array_equal(a[K_VECTOR], b[K_VECTOR])
 
 
 def test_query_accepts_noncontiguous_inputs(tmp_path):

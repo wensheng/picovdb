@@ -21,7 +21,6 @@ def test_memmap_preallocation(tmp_path):
 
     assert db.capacity() == capacity
     assert db.count() == 0
-    assert len(db._free) == capacity
 
 
 def test_upsert_into_preallocated(tmp_path):
@@ -37,7 +36,7 @@ def test_upsert_into_preallocated(tmp_path):
 
     assert db.count() == 5
     assert db.capacity() == capacity
-    assert len(db._free) == capacity - 5
+    assert db.stats()["deleted"] == capacity - 5
 
     retrieved = db.get("3", include_vector=True)
     assert retrieved is not None

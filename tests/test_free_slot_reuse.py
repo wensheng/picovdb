@@ -24,10 +24,10 @@ def test_reuses_lowest_deleted_slots(tmp_path):
         ]
     )
 
-    assert db._id2idx["new_a"] == 1
-    assert db._id2idx["new_b"] == 2
-    assert db._free[0] == 4
-    assert db._active_indices.tolist() == sorted(db._active_indices.tolist())
+    slots = [r[K_ID] for r in db.get_all(include_deleted=True)]
+    assert slots == ["id0", "new_a", "new_b", "id3", "id4", "id5"]
+    assert db.get("id4") is None
+    assert [r[K_ID] for r in db.get_all()] == ["id0", "new_a", "new_b", "id3", "id5"]
 
 
 def test_reloaded_free_slots_reuse_lowest_index(tmp_path):
@@ -45,5 +45,6 @@ def test_reloaded_free_slots_reuse_lowest_index(tmp_path):
     db2 = PicoVectorDB(embedding_dim=2, storage_file=base, no_faiss=True)
     db2.upsert([{K_ID: "new", K_VECTOR: [1.0, 1.0]}])
 
-    assert db2._id2idx["new"] == 1
-    assert db2._free[0] == 3
+    slots = [r[K_ID] for r in db2.get_all(include_deleted=True)]
+    assert slots == ["id0", "new", "id2", "id3", "id4"]
+    assert db2.get("id3") is None

@@ -19,16 +19,9 @@ def test_faiss_uses_idmap_and_active_only(tmp_path):
     # Trigger rebuild on first query
     _ = db.query(np.random.rand(8).astype(np.float32), top_k=10)
 
-    # Verify FAISS is an IndexIDMap2 and ntotal equals active count
-    import faiss  # type: ignore
+    assert db._engine.state()["faiss_ntotal"] == db.count()
 
-    assert isinstance(db._faiss, faiss.IndexIDMap2)
-    assert db._faiss.ntotal == db.count()
-
-    # FAISS search should never return deleted IDs (global row indices map to active docs)
-    D, indices = db._faiss.search(np.random.rand(1, 8).astype(np.float32), 10)
-    for idx in indices[0]:
-        if idx == -1:
-            continue
-        # Each returned idx is a global row index; corresponding doc must be active
-        assert db._docs[idx] is not None
+    # Deleted items never come back, and every live one is reachable
+    res = db.query(np.random.rand(8).astype(np.float32), top_k=10)
+    assert db._engine.state()["last_query_backend"] == "faiss"
+    assert {r[K_ID] for r in res} == {f"id{i}" for i in range(5, 10)}

@@ -101,7 +101,7 @@ def test_get():
 
 
 def test_delete():
-    Path.unlink("picovdb.vecs.npy", missing_ok=True)
+    Path("picovdb.vecs.npy").unlink(missing_ok=True)
     a = PicoVectorDB(1024)
     a.upsert(
         [

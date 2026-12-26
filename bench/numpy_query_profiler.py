@@ -8,7 +8,6 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-import set_path
 from picovdb import K_ID, K_VECTOR, PicoVectorDB, _HAS_FAISS
 
 # Defaults (overridable by CLI)
@@ -279,9 +278,7 @@ def run_db_suite(
                 times.append(elapsed)
                 result_len = len(result)
             stats = summarize(times)
-            selected_backend = getattr(db, "_last_query_backend", None)
-            k_eff = getattr(db, "_last_k_eff", None)
-            expansion_rounds = getattr(db, "_last_expansion_rounds", None)
+            selected_backend = db._engine.state()["last_query_backend"]
             print(
                 f"  {name:18s}  mean={stats['mean_ms']:.3f}ms  "
                 f"p50={stats['p50_ms']:.3f}ms  p95={stats['p95_ms']:.3f}ms  "
@@ -301,8 +298,6 @@ def run_db_suite(
                 "candidates": candidates,
                 "cand_frac": (candidates / active_count) if active_count else 0.0,
                 "result_len": result_len,
-                "k_eff": k_eff,
-                "expansion_rounds": expansion_rounds,
                 **stats,
             }
 
@@ -316,7 +311,7 @@ def run_db_suite(
                 q_batch,
                 query_backend="auto" if mode == "faiss_auto" else None,
             )
-            selected_backend = getattr(db, "_last_query_backend", None)
+            selected_backend = db._engine.state()["last_query_backend"]
             print(f"  batch({b:>4d})        mean={t*1000.0:.3f}ms  per_q={t*1000.0/b:.3f}ms")
             yield {
                 "mode": "batch",
@@ -332,8 +327,6 @@ def run_db_suite(
                 "candidates": active_count,
                 "cand_frac": 1.0,
                 "result_len": sum(len(x) for x in result),
-                "k_eff": getattr(db, "_last_k_eff", None),
-                "expansion_rounds": getattr(db, "_last_expansion_rounds", None),
                 "mean_ms": t * 1000.0,
                 "p50_ms": t * 1000.0,  # single measurement
                 "p95_ms": t * 1000.0,
@@ -400,8 +393,6 @@ def main(
             "candidates",
             "cand_frac",
             "result_len",
-            "k_eff",
-            "expansion_rounds",
         ]
         with open(csv_path, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=fieldnames)

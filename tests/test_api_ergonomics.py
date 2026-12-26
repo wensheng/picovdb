@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from picovdb.pico_vdb import PicoVectorDB, K_VECTOR, K_ID
 
@@ -59,7 +58,6 @@ def test_vacuum(tmp_path):
 
     assert db.count() == 2
     assert db.capacity() == 2
-    assert len(db._free) == 0
 
     # Verify that queries still work correctly
     query_vec = np.array([0.4, 0.6], dtype=np.float32)

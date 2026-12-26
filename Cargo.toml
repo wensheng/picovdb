@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/picovdb-core", "crates/picovdb-py"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.88"
+license-file = "LICENSE"
+repository = "https://github.com/wensheng/picovdb"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

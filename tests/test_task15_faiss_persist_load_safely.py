@@ -26,7 +26,7 @@ def test_missing_faiss_file_triggers_rebuild(tmp_path):
     db2 = PicoVectorDB(embedding_dim=8, storage_file=base)
     assert db2.count() == 10
     # FAISS present and consistent
-    assert db2._faiss is not None and db2._faiss.ntotal == 10
+    assert db2._engine.state()["faiss_ntotal"] == 10
 
 
 @pytest.mark.skipif(not _HAS_FAISS, reason="FAISS not available")
@@ -58,6 +58,5 @@ def test_dim_mismatch_faiss_file_triggers_rebuild(tmp_path):
 
     # Reload 8-dim store should detect mismatch and rebuild
     db8b = PicoVectorDB(embedding_dim=8, storage_file=base8)
-    assert db8b._faiss is not None
     # index ntotal equals active count
-    assert db8b._faiss.ntotal == db8b.count() == 5
+    assert db8b._engine.state()["faiss_ntotal"] == db8b.count() == 5

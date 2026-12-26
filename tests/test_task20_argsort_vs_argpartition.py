@@ -21,16 +21,15 @@ def test_argsort_argpartition_equivalence_small_and_large_k(tmp_path):
     db.upsert(items)
 
     q = rng.random(dim, dtype=np.float32)
+    stored = np.stack([r[K_VECTOR] for r in db.get_all(include_vector=True)])
 
-    # small k path (argpartition)
     res_small = db.query(q, top_k=5)
     ids_small = [r[K_ID] for r in res_small]
-    ids_small_base = baseline_topk(db._vectors, q, 5, [str(i) for i in range(N)])
+    ids_small_base = baseline_topk(stored, q, 5, [str(i) for i in range(N)])
     assert ids_small == ids_small_base
 
-    # large k path (>20% of N, forces full argsort)
     k_large = int(0.3 * N)
     res_large = db.query(q, top_k=k_large)
     ids_large = [r[K_ID] for r in res_large]
-    ids_large_base = baseline_topk(db._vectors, q, k_large, [str(i) for i in range(N)])
+    ids_large_base = baseline_topk(stored, q, k_large, [str(i) for i in range(N)])
     assert ids_large == ids_large_base

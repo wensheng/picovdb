@@ -2,7 +2,6 @@
 Demonstrates text chunking, Huggingface embedding with sentence-transformer, and storage in a PicoVectorDB for similarity queries.
 """
 
-import set_path
 from picovdb import PicoVectorDB
 from sentence_transformers import SentenceTransformer
 

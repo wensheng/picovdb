@@ -1,50 +1,30 @@
 import json
 import os
 import logging
-import unittest.mock
+import hashlib
 
 import numpy as np
 import pytest
 
 from picovdb.pico_vdb import (
     PicoVectorDB,
-    _normalize,
-    _hash_vec,
-    _ids_path,
-    _meta_path,
-    _vecs_path,
     K_VECTOR,
     K_ID,
 )
 
 
-def test_utils_path_helpers():
-    base = "mydata/testbase"
-    assert _ids_path(base) == "mydata/testbase.ids.json"
-    assert _meta_path(base) == "mydata/testbase.meta.json"
-    assert _vecs_path(base) == "mydata/testbase.vecs.npy"
-
-
-def test_hash_and_normalize():
-    # zero vector remains zero
-    z = np.zeros(5, dtype=np.float32)
-    norm_z = _normalize(z)
-    assert norm_z.dtype == np.float32
-    # assert np.all(norm_z == z)
-
-    # nonzero vector normalized to unit length
-    v = np.array([3.0, 4.0], dtype=np.float32)
-    norm_v = _normalize(v)
-    assert pytest.approx(np.linalg.norm(norm_v), rel=1e-6) == 1.0
-
-    # hash is consistent
-    h1 = _hash_vec(norm_v)
-    h2 = _hash_vec(norm_v.copy())
-    assert isinstance(h1, str)
-    assert h1 == h2
-    # different vector gives different hash
-    norm_v2 = _normalize(np.array([4.0, 3.0], dtype=np.float32))
-    assert _hash_vec(norm_v2) != h1
+def test_vectors_are_normalized_and_missing_ids_derived_from_them(tmp_path):
+    db = PicoVectorDB(embedding_dim=2, storage_file=str(tmp_path / "h"))
+    items = [{K_VECTOR: [3.0, 4.0]}, {K_VECTOR: [6.0, 8.0]}, {K_VECTOR: [4.0, 3.0]}]
+    report = db.upsert(items)
+    # same direction, same ID; different direction, different ID
+    first, second = report["insert"]
+    assert report["update"] == [first]
+    assert first != second
+    vec = db.get(first, include_vector=True)[K_VECTOR]
+    assert vec.dtype == np.float32
+    assert pytest.approx(np.linalg.norm(vec), rel=1e-6) == 1.0
+    assert first == hashlib.md5(vec.tobytes()).hexdigest()
 
 
 def make_simple_db(tmp_path, use_memmap=False):
@@ -207,7 +187,7 @@ def test_memmap_append_warning(tmp_path, caplog):
 
     # Re-load to ensure memmap is used
     db2 = PicoVectorDB(embedding_dim=2, storage_file=db_path, use_memmap=True)
-    assert isinstance(db2._vectors, np.memmap)
+    assert db2._engine.state()["mapped"]
 
     # With memmap, appending should trigger a warning
     with caplog.at_level(logging.WARNING, logger="picovdb"):
@@ -247,7 +227,7 @@ def test_memmap_load_uses_npy_header(tmp_path):
     np.testing.assert_allclose(mmap_arr[0], np.array([0.6, 0.8], dtype=np.float32))
 
     db2 = PicoVectorDB(embedding_dim=2, storage_file=db_path, use_memmap=True)
-    assert isinstance(db2._vectors, np.memmap)
+    assert db2._engine.state()["mapped"]
     rec = db2.get("a", include_vector=True)
     assert rec is not None
     np.testing.assert_allclose(rec[K_VECTOR], np.array([0.6, 0.8], dtype=np.float32))
@@ -274,7 +254,7 @@ def test_flush_with_memmap(tmp_path):
 
     # Re-load to ensure memmap is used
     db2 = PicoVectorDB(embedding_dim=2, storage_file=db_path, use_memmap=True)
-    assert isinstance(db2._vectors, np.memmap)
+    assert db2._engine.state()["mapped"]
     
     # Update a vector, which should modify the memmap file in place
     db2.upsert([{K_ID: "a", K_VECTOR: [3.0, 4.0]}])
@@ -308,10 +288,12 @@ def test_atomic_save(tmp_path):
     # Now, make another change
     db.upsert([{K_ID: "b", K_VECTOR: [3.0, 4.0]}])
     
-    # Simulate a failure during save (e.g., disk full)
-    with unittest.mock.patch("os.replace", side_effect=OSError("Disk full")):
-        with pytest.raises(OSError):
-            db.save()
+    # A directory in the way of a temporary file makes the save fail
+    blocker = tmp_path / "test_db.meta.json.tmp"
+    blocker.mkdir()
+    with pytest.raises(OSError):
+        db.save()
+    blocker.rmdir()
 
     # Check that temporary files are cleaned up
     assert not any(str(f).endswith(".tmp") for f in tmp_path.iterdir())

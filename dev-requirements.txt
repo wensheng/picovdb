@@ -1,6 +1,6 @@
-sentence-transformers
-poetry
+maturin
 pytest
 ruff
+# only for the embedding examples in bench/
+sentence-transformers
 datasets
-faiss-cpu
