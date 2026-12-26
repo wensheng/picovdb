@@ -1,6 +1,6 @@
 [project]
 name = "picovdb"
-version = "0.2.1"
+version = "0.2.2"
 
 [project.urls]
 #Homepage = "https://example.com"
